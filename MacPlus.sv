@@ -24,8 +24,25 @@
 
 module emu
 (
+`ifdef MISTER_CHAMELEON96
+	`include "template/sys/emu_ports.vh"
+`else
 	`include "sys/emu_ports.vh"
+`endif
 );
+
+`ifdef MISTER_CHAMELEON96
+assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH,
+        SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
+wire calibrated;
+(* async_reg = "true" *) reg [1:0] online = 0;
+always @(posedge clk_sys) online <= {online[0], calibrated};
+wire ioctl_wait;
+wire mem_reset = !online[1] || ioctl_wait;
+`else
+wire mem_reset = 1'b0;
+reg ioctl_wait = 0;
+`endif
 
 assign ADC_BUS  = 'Z;
 assign USER_OUT = '1;
@@ -175,7 +192,7 @@ always @(posedge clk_sys) begin
 
 	if (clk8_en_p) begin
 		// various sources can reset the mac
-		if(~pll_locked || status[0] || buttons[1] || RESET || ~_cpuReset_o || pram_hold || dio_download) begin
+		if(~pll_locked || status[0] || buttons[1] || RESET || ~_cpuReset_o || pram_hold || dio_download || mem_reset) begin
 			rst_cnt <= '1;
 			n_reset <= 0;
 		end
@@ -204,7 +221,7 @@ localparam SCSI_CD_DEV = 2;
 localparam VDNUM = 7;
 
 // the status register is controlled by the on screen display (OSD)
-wire [31:0] status;
+wire [127:0] status;
 
 // Menu order -> mac_model code (0 Plus, 1 SE, 2 512K, 3 128K, 4 512Ke,
 // 5 SE FDHD)
@@ -258,16 +275,24 @@ wire cd_enable = ~status[18];
 // sd_buff_din[2]/[3] are driven by each drive's floppy_sd_writer
 
 wire        ioctl_write;
-reg         ioctl_wait = 0;
+
 
 wire [10:0] ps2_key;
 wire [24:0] ps2_mouse;
 wire        capslock;
 
-wire [24:0] ioctl_addr;
+wire [26:0] ioctl_addr;
 wire [15:0] ioctl_data;
 
 wire [32:0] TIMESTAMP;
+
+wire [5:0] sd_blk_cnt[VDNUM];
+genvar n;
+generate
+	for (n = 0; n < VDNUM; n = n + 1) begin : blocks
+		assign sd_blk_cnt[n] = 0;
+	end
+endgenerate
 
 hps_io #(.CONF_STR(CONF_STR), .VDNUM(VDNUM), .WIDE(1)) hps_io
 (
@@ -279,6 +304,7 @@ hps_io #(.CONF_STR(CONF_STR), .VDNUM(VDNUM), .WIDE(1)) hps_io
 	.status_menumask(status_menumask),
 
 	.sd_lba(sd_lba),
+	.sd_blk_cnt(sd_blk_cnt),
 	.sd_rd(sd_rd),
 	.sd_wr(sd_wr),
 	.sd_ack(sd_ack),
@@ -705,6 +731,14 @@ wire vid_alt, loadPixels, pixelOut, _hblank, _vblank, vid_de, hsync, vsync;
 wire memoryOverlayOn, selectSCSI, selectSCC, selectIWM, selectVIA, selectRAM, selectROM, selectSEOverlay;
 wire        scsi_bus_hold; // SCSI pseudo-DMA back-pressure, see ncr5380.sv
 wire [15:0] dataControllerDataOut;
+`ifdef MISTER_CHAMELEON96
+wire mem_hold;
+wire [15:0] cpu_q;
+wire [15:0] cpu_input = (selectROM || selectRAM) ? cpu_q : dataControllerDataOut;
+`else
+wire mem_hold = 1'b0;
+wire [15:0] cpu_input = dataControllerDataOut;
+`endif
 
 // audio
 wire snd_alt;
@@ -784,7 +818,7 @@ end
 assign      _cpuVPA = (cpuFC == 3'b111) ? 1'b0 : ~(!_cpuAS && cpuAddr[23:21] == 3'b111);
 // SCSI back-pressure: scsi_bus_hold stretches a pseudo-DMA access the target
 // cannot serve yet (see ncr5380.sv); bounded by the target's io-stall watchdog
-assign      _cpuDTACK = ~(!_cpuAS && cpuAddr[23:21] != 3'b111) | (status_turbo & !turbo_dtack_en) | scsi_bus_hold | cpu_wait_hold;
+assign      _cpuDTACK = ~(!_cpuAS && cpuAddr[23:21] != 3'b111) | (status_turbo & !turbo_dtack_en) | scsi_bus_hold | cpu_wait_hold | mem_hold;
 
 wire        cpu_en_p      = status_turbo ? clk16_en_p : clk8_en_p;
 wire        cpu_en_n      = status_turbo ? clk16_en_n : clk8_en_n;
@@ -869,7 +903,7 @@ fx68k fx68k (
 	.IPL0n      ( _cpuIPL[0] ),
 	.IPL1n      ( _cpuIPL[1] ),
 	.IPL2n      ( _cpuIPL[2] ),
-	.iEdb       ( dataControllerDataOut ),
+	.iEdb       ( cpu_input ),
 	.oEdb       ( fx68_dout ),
 	.eab        ( fx68_a )
 );
@@ -916,11 +950,13 @@ tg68k tg68k (
 
 	.ipl        ( _cpuIPL ),
 	.berr       ( 1'b0 ),
-	.din        ( dataControllerDataOut ),
+	.din        ( cpu_input ),
 	.dout       ( tg68_dout ),
 	.addr       ( tg68_a )
 );
 
+wire disk_slot0, disk_slot1;
+wire legacy_wr0, legacy_wr1, legacy_fetch0, legacy_fetch1;
 addrController_top ac0
 (
 	.clk(clk_sys),
@@ -969,25 +1005,25 @@ addrController_top ac0
 	.snd_advance(snd_advance),
 
 	.dskReadAddrInt(dskReadAddrInt),
-	.dskReadAckInt(dskReadAckInt),
+	.dskReadAckInt(disk_slot0),
 	.dskReadAddrExt(dskReadAddrExt),
-	.dskReadAckExt(dskReadAckExt),
+	.dskReadAckExt(disk_slot1),
 
 	.dskLoadAddrInt(slot3_int_addr),
 	.dskLoadReqInt(slot3_int_req),
-	.dskLoadAckInt(slot3_int_ack),
+	.dskLoadAckInt(legacy_wr0),
 	.dskLoadAddrExt(slot3_ext_addr),
 	.dskLoadReqExt(slot3_ext_req),
-	.dskLoadAckExt(slot3_ext_ack),
+	.dskLoadAckExt(legacy_wr1),
 	.dskLoadWrEn(dskLoadWrEn),
 	.dskLoadSelExt(dskLoadSelExt),
 
 	.dskFetchAddrInt(wr_int_fetch_addr),
 	.dskFetchReqInt(wr_int_fetch_req),
-	.dskFetchAckInt(wr_int_fetch_ack),
+	.dskFetchAckInt(legacy_fetch0),
 	.dskFetchAddrExt(wr_ext_fetch_addr),
 	.dskFetchReqExt(wr_ext_fetch_req),
-	.dskFetchAckExt(wr_ext_fetch_ack),
+	.dskFetchAckExt(legacy_fetch1),
 	.dskLoadRdEn(dskLoadRdEn)
 );
 
@@ -1325,7 +1361,7 @@ end
 // include ROM download helper
 wire dio_download;
 wire [23:0] dio_addr = ioctl_addr[24:1];
-wire  [7:0] dio_index;
+wire [15:0] dio_index;
 
 // bootN.rom goes to slot N, Load ROM to the 1MB slot 4
 wire        dio_load_rom = dio_index[5:0] == 6'd1;
@@ -1434,6 +1470,70 @@ always @(posedge clk_sys) begin
 	else if (diskEject[1]) floppy_ejected[1] <= 1;
 end
 
+`ifdef MISTER_CHAMELEON96
+wire clk_ram, clk_cap, ps_locked, phase_en, updn, phase_done;
+wire [4:0] cntsel;
+wire [22:0] addr1, addr2;
+wire [15:0] din1, din2, ps_q1, ps_q2;
+wire [1:0] ds1, ds2, ps_we, ps_rd, ps_ready;
+wire [15:0] av_q, sdram_out;
+wire [7:0] disk_byte;
+wire [15:0] sdram_do = (disk_slot0 || disk_slot1) ? {2{disk_byte}} : av_q;
+
+ch96_psram_pll pll_psram (
+   .refclk(CLK_50M), .clk(clk_ram), .clk_cap(clk_cap), .locked(ps_locked),
+   .phase_en(phase_en), .cntsel(cntsel), .updn(updn), .phase_done(phase_done)
+);
+assign PSRAM_SCLK = clk_ram;
+assign PSRAM2_SCLK = clk_ram;
+ch96_psram phy (
+   .clk(clk_ram), .scanclk(CLK_50M), .clk_cap(clk_cap), .pll_locked(ps_locked),
+   .phase_en(phase_en), .cntsel(cntsel), .updn(updn), .phase_done(phase_done),
+   .calibrated(calibrated), .addr1(addr1), .addr2(addr2),
+   .din1(din1), .din2(din2), .ds1(ds1), .ds2(ds2), .rd(ps_rd), .we(ps_we),
+   .ready(ps_ready), .q1(ps_q1), .q2(ps_q2),
+   .PSRAM_CE_N(PSRAM_CE_N), .PSRAM_SIO_IN(PSRAM_SIO_IN),
+   .PSRAM_SIO_OUT(PSRAM_SIO_OUT), .PSRAM_SIO_OE(PSRAM_SIO_OE),
+   .PSRAM2_CE_N(PSRAM2_CE_N), .PSRAM2_SIO_IN(PSRAM2_SIO_IN),
+   .PSRAM2_SIO_OUT(PSRAM2_SIO_OUT), .PSRAM2_SIO_OE(PSRAM2_SIO_OE)
+);
+
+mac_main_memory main_mem (
+	.clk_sys(clk_sys), .clk_ram(clk_ram), .calibrated(calibrated),
+	.cpu_reset(!_cpuReset), .ram(selectRAM), .rom(selectROM), .rw(_cpuRW),
+	.strobes({!_cpuUDS,!_cpuLDS}), .ram_size(configRAMSize),
+	.rom_size(configROMSize), .rom_slot(romSlot),
+	.cpu_addr(cpuAddr[21:1]), .cpu_data(cpuDataOut), .hold(mem_hold), .cpu_q(cpu_q),
+	.av_addr(memoryAddr[15:1]), .av_q(av_q),
+	.downloading(dio_download), .upload(ioctl_write),
+	.upload_addr(dio_rom_addr), .upload_data(ioctl_data), .ioctl_wait(ioctl_wait),
+	.ps_addr(addr1), .ps_data(din1), .ps_ds(ds1),
+	.rd(ps_rd[0]), .we(ps_we[0]), .ready(ps_ready[0]), .q(ps_q1)
+);
+
+mac_disk_memory disk_mem (
+	.clk_sys(clk_sys), .clk_ram(clk_ram), .calibrated(calibrated), .cen(clk8_en_n),
+	.slot({disk_slot1,disk_slot0}), .mount(img_mounted[3:2]),
+	.read0(dskReadAddrInt), .read1(dskReadAddrExt),
+	.grant({dskReadAckExt,dskReadAckInt}), .disk_byte(disk_byte),
+	.wr_req({slot3_ext_req,slot3_int_req}), .loading({ldr_ext_wr_req,ldr_int_wr_req}),
+	.wr0(slot3_int_addr), .wr1(slot3_ext_addr),
+	.data0(slot3_int_data), .data1(slot3_ext_data), .ds0(slot3_int_ds), .ds1(slot3_ext_ds),
+	.wr_ack({slot3_ext_ack,slot3_int_ack}),
+	.fetch_req({wr_ext_fetch_req,wr_int_fetch_req}),
+	.fetch0(wr_int_fetch_addr), .fetch1(wr_ext_fetch_addr),
+	.fetch_ack({wr_ext_fetch_ack,wr_int_fetch_ack}), .fetch_data(sdram_out),
+	.ps_addr(addr2), .ps_data(din2), .ps_ds(ds2),
+	.rd(ps_rd[1]), .we(ps_we[1]), .ready(ps_ready[1]), .q(ps_q2)
+);
+`else
+assign dskReadAckInt = disk_slot0;
+assign dskReadAckExt = disk_slot1;
+assign slot3_int_ack = legacy_wr0;
+assign slot3_ext_ack = legacy_wr1;
+assign wr_int_fetch_ack = legacy_fetch0;
+assign wr_ext_fetch_ack = legacy_fetch1;
+
 // ROM slots are 512KB apart in the ROM region (rtl/sdram_map.vh)
 reg [20:0] dio_a;
 reg [15:0] dio_data;
@@ -1508,4 +1608,5 @@ sdram sdram
 	.dout           ( sdram_out                )
 );
 
+`endif
 endmodule

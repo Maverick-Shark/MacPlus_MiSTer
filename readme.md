@@ -1,5 +1,7 @@
 # Macintosh Plus for the [MiSTer Board](https://github.com/MiSTer-devel/Main_MiSTer/wiki)
 
+**Chameleon96**  See [CH96.md](CH96.md) for the dual-PSRAM build, installation and memory map.
+
 This is a port of the [Plus Too core](https://github.com/mist-devel/mist-binaries/tree/master/cores/plus_too) from MiST which is the port of the [Plus Too project](http://www.bigmessowires.com/plus-too/).
 
 I've tried to optimize the code by converting to synchronous style and fixing some glitches and instabilities.

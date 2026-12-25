@@ -1,0 +1,8 @@
+source files.qip
+set_global_assignment -name SDC_FILE MacPlus_ch96.sdc
+set_global_assignment -name QIP_FILE template/sys/psram/psram.qip
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ch96/mac_memory.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/ch96/ch96_psram.sv
+source template/sys/psram/psram_place.tcl
+set ps_path "sys_top:sys_top|emu:emu|ch96_psram:phy"
+psram_place "${ps_path}|psram:psram1" "${ps_path}|psram:psram2" -neg_launch
