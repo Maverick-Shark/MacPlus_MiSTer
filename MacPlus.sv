@@ -35,7 +35,7 @@ module emu
 assign {SDRAM_DQ, SDRAM_A, SDRAM_BA, SDRAM_CLK, SDRAM_CKE, SDRAM_DQML, SDRAM_DQMH,
         SDRAM_nWE, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nCS} = 'Z;
 wire calibrated;
-(* async_reg = "true" *) reg [1:0] online = 0;
+(* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *) reg [1:0] online = 0;
 always @(posedge clk_sys) online <= {online[0], calibrated};
 wire ioctl_wait;
 wire mem_reset = !online[1] || ioctl_wait;

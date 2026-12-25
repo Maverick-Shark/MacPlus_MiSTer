@@ -4,13 +4,35 @@
 #include <stdexcept>
 #include <vector>
 #include <cstdlib>
+#include <cstring>
 using namespace std;
 
 static int frames, lines, pixels, dark, mixed, ticks;
-static bool oldvs, oldhs;
+static bool oldvs, oldhs, spinning, found;
+static unsigned char ram[1<<20];
+static vector<unsigned char> disk;
+
+// Observe PSRAM1 writes on the sampling edge. A boot buffer may have
+// been freed or reused by the next frame, so check it while it is live.
+static void guestWrite(Vboot &b) {
+    unsigned a=b.ram_addr;
+    if(b.byte_enable&2) ram[a]=b.ram_din>>8;
+    if(b.byte_enable&1) ram[a+1]=b.ram_din;
+    if(!spinning || found) return;
+    for(unsigned i=0;i<96 && i<=a;i+=2) {
+        unsigned base=a-i;
+        if(base+96<=sizeof(ram) && ram[base]==disk[0] && !memcmp(ram+base,disk.data(),96)) {
+            cout<<"PASS System 6 boot block in Mac RAM at $"<<hex<<base<<dec<<endl;
+            found=true;
+            return;
+        }
+    }
+}
 static void run(Vboot &b, int count) {
     while (count--) {
         b.clk=0; b.eval();
+        spinning |= b.motor&1;
+        if(b.byte_enable) guestWrite(b);
         b.clk=1; b.eval();
         ++ticks;
         if(!b.pixel) continue;
@@ -58,30 +80,13 @@ static void check(Vboot &b, const vector<unsigned char> &v, bool disk) {
     }
 }
 
-// Search guest RAM only, not the image staging buffer. The LK signature,
-// branch and Pascal strings identify the System 6 boot block.
-static bool bootBlock(Vboot &b, const vector<unsigned char> &disk) {
-    for(unsigned a=0;a<0x80000-48;a++) {
-        unsigned j=0;
-        for(; j<96; j+=2) {
-            b.inspect=a+j/2;
-            b.eval();
-            if(b.memory!=(disk[j]*256+disk[j+1])) break;
-        }
-        if(j==96) {
-            cout<<"PASS System 6 boot block in Mac RAM at $"<<hex<<a*2<<dec<<endl;
-            return true;
-        }
-    }
-    return false;
-}
-
 int main(int argc, char **argv) {
-    if(argc!=2) throw runtime_error("expected path to Disk605.dsk");
+    Verilated::commandArgs(argc,argv);
+    if(argc<2) throw runtime_error("expected path to Disk605.dsk");
     const bool extended=std::getenv("CHECK_BOOT_BLOCK")!=nullptr;
     Vboot b;
     auto rom=image("boot0.rom",131072);
-    auto disk=image(argv[1],819200);
+    disk=image(argv[1],819200);
     b.reset=1; run(b,80);
     b.reset=0;
     b.fp=1; word(b,0x55); word(b,0); finish(b);
@@ -107,18 +112,17 @@ int main(int argc, char **argv) {
     if(!b.inserted) throw runtime_error("disk missing");
     check(b,disk,true);
     cout<<"PASS Disk605.dsk via HPS, 1600 sectors"<<endl;
-    bool spinning=false;
     for(int i=0;i<(extended ? 150 : 36);i++) {
         run(b,5000000);
         cout<<ticks<<" ticks, CPU "<<int(b.cpu)<<" addr "<<hex<<b.addr<<dec
             <<" overlay "<<int(b.overlay)<<" reads "<<b.reads<<" writes "<<b.writes
             <<" frame "<<frames<<" mixed "<<mixed<<" screen "<<b.screen_writes
-            <<" motor "<<int(b.motor)<<" disk reads "<<b.disk_reads<<endl;
-        spinning |= b.motor&1;
+            <<" inserted "<<int(b.inserted)<<" motor "<<int(b.motor)<<" disk reads "<<b.disk_reads<<endl;
+        if(extended && !b.inserted && !found) throw runtime_error("floppy ejected before boot");
         if(b.cpu && !b.overlay && b.writes>10000 && b.screen_writes>10000 &&
            mixed>3 && b.disk_reads>4096 &&
-           (!extended || (spinning && bootBlock(b,disk)))) {
-            cout<<"PASS Mac Plus ROM, RAM, video and floppy access"<<endl;
+           (!extended || found)) {
+            cout<<"PASS Mac Plus ROM, RAM, video and floppy staging"<<endl;
             b.final();
             return 0;
         }

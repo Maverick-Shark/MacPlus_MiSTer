@@ -44,6 +44,12 @@ module ch96_psram (
     input [3:0] PSRAM_SIO_IN, PSRAM2_SIO_IN
 );
     assign calibrated=1;
+    // Optionally model a warm restart with the Plus ROMBase low-memory
+    // global preserved. This avoids repeating the cold RAM test.
+    initial if ($test$plusargs("warm")) begin
+        main.mem[21'h157]=16'h0040;
+        main.mem[21'h158]=16'h0000;
+    end
     bank main(clk,rd[0],we[0],ds1,addr1,din1,q1,ready[0]);
     bank disk(clk,rd[1],we[1],ds2,addr2,din2,q2,ready[1]);
 endmodule
@@ -58,7 +64,9 @@ module boot (
     output [23:0] addr,
     output [6:0] requests,
     output [31:0] lba, writes, reads, disk_reads, screen_writes,
-    output [1:0] motor
+    output [1:0] motor, byte_enable,
+    output [19:0] ram_addr,
+    output [15:0] ram_din
 );
     wire [45:0] hb;
     assign hb[35:33]={fp,uio,strobe};
@@ -66,6 +74,9 @@ module boot (
     assign waiting=hb[37];
     emu dut(.CLK_50M(clk),.RESET(reset),.HPS_BUS(hb),
             .CE_PIXEL(pixel),.VGA_HS(hs),.VGA_VS(vs),.VGA_DE(de),.VGA_G(green));
+    assign byte_enable=(dut.ps_we[0] && dut.addr1<23'h100000) ? dut.ds1 : 0;
+    assign ram_addr=dut.addr1[19:0];
+    assign ram_din=dut.din1;
     assign cpu=dut._cpuReset;
     assign overlay=dut.memoryOverlayOn;
     assign inserted=dut.dsk_int_ins;

@@ -29,4 +29,6 @@ verilator --cc --exe --build -j 1 --output-split 999999 --output-split-cfuncs 99
     "$work"/{tg.v,via.v,hps_io.sv,keys.sv} "${rtl[@]}" template/sys/{math,video_freak}.sv \
     "$PWD/sim/ch96/boot.cpp"
 disk="$PWD/media/Disk605.dsk"
-(cd "$work"; obj/Vboot "$disk")
+args=()
+if [[ ${WARM_BOOT:-0} == 1 ]]; then args=(+warm); fi
+(cd "$work"; obj/Vboot "$disk" "${args[@]}")

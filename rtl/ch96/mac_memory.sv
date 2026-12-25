@@ -17,7 +17,7 @@ module mac_psram_port (
     input [15:0] q
 );
     reg request = 0, ack = 0, writing;
-    (* async_reg = "true" *) reg [1:0] req_sync = 0, ack_sync = 0;
+    (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *) reg [1:0] req_sync = 0, ack_sync = 0;
     assign done = busy && ack_sync[1] == request;
 
     always @(posedge clk_sys) begin
@@ -93,11 +93,42 @@ module mac_main_memory (
     wire access = (ram || (rom && rw)) && !cpu_reset && !downloading;
     wire selected = access && |strobes;
     wire finished = complete && last_rw == rw;
-    wire cpu_start = selected && !finished && !busy && !pending && !upload;
+    // The IWM byte polling loops cannot afford a QPI round trip on
+    // every instruction. Keep 2K words each of RAM and ROM in M10Ks.
+    // The full physical tag includes the selected bank / ROM slot.
+    wire [15:0] result;
+    wire [11:0] index = {mac_addr[22],mac_addr[11:1]};
+    reg [26:0] cache [0:4095];
+    reg [26:0] line;
+    reg [11:0] lookup;
+    integer i;
+    initial for (i=0; i<4096; i=i+1) cache[i] = 0;
+    wire match_line = lookup == index && line[26:16] == {1'b1,mac_addr[21:12]};
+    wire hit = rw && match_line;
+    wire cpu_start = selected && !finished && !busy && !pending && !upload && !hit;
     wire load_start = pending && !busy;
-    wire response = done && !loader && !cancelled && last_rw == rw;
+    wire response = done && !loader && !cancelled && last_rw && rw;
+    wire post_write = cpu_start && !rw;
     assign ioctl_wait = pending || upload;
-    assign hold = access && !(selected && (finished || response));
+    assign hold = access && !(selected && (finished || response || hit || post_write));
+    assign cpu_q = (finished || response) ? result : line[15:0];
+
+    // A write is acknowledged once the bridge owns its address and data.
+    // There is no other RAM writer. Replace a full word, merge a known
+    // byte pair, or drop the line if the untouched byte isn't cached.
+    // A new ROM word invalidates its index before the CPU can resume.
+    wire [11:0] update_index = load_start ? {1'b1,loader_addr[10:0]} :
+                               post_write ? index : {ps_addr[22],ps_addr[11:1]};
+    wire [26:0] written = {&strobes || match_line,mac_addr[21:12],
+                           strobes[1] ? cpu_data[15:8] : line[15:8],
+                           strobes[0] ? cpu_data[7:0] : line[7:0]};
+    always @(posedge clk_sys) begin
+        lookup <= index;
+        line <= cache[index];
+        if (load_start || post_write || response)
+            cache[update_index] <= load_start ? 27'd0 : post_write ? written :
+                                   {1'b1,ps_addr[21:12],result};
+    end
 
     always @(posedge clk_sys) begin
         if (upload) begin
@@ -110,7 +141,8 @@ module mac_main_memory (
             last_rw <= rw;
             cancelled <= 0;
         end else if (!selected || last_rw != rw) cancelled <= 1;
-        if (!selected || last_rw != rw) complete <= 0;
+        if (post_write) complete <= 1;
+        else if (!selected || last_rw != rw) complete <= 0;
         else if (response) complete <= 1;
         if (done && loader) pending <= 0;
     end
@@ -121,7 +153,7 @@ module mac_main_memory (
         .addr(load_start ? {1'b1,loader_addr,1'b0} : mac_addr),
         .data(load_start ? loader_data : cpu_data),
         .ds(load_start ? 2'b11 : strobes),
-        .busy(busy), .done(done), .result(cpu_q),
+        .busy(busy), .done(done), .result(result),
         .ps_addr(ps_addr), .ps_data(ps_data), .ps_ds(ps_ds),
         .rd(rd), .we(we), .ready(ready), .q(q)
     );

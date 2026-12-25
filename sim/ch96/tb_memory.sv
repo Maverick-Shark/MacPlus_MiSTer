@@ -76,7 +76,7 @@ module tb_memory #(parameter RETRY=0, FULL=0);
             while(hold) @(negedge clk_sys);
             if(is_read && cpu_q!==value) $fatal(1,"read %h expected %h got %h",a,value,cpu_q);
             repeat(6) @(negedge clk_sys);
-            if(ops!=prior+1 || hold) $fatal(1,"duplicate command");
+            if(ops>prior+1 || (!is_read && ops!=prior+1) || hold) $fatal(1,"duplicate command");
             ram=0; rom=0; strobes=0;
         end
     endtask
@@ -112,12 +112,17 @@ module tb_memory #(parameter RETRY=0, FULL=0);
         end
     endtask
 
-    integer i;
+    integer i, prev_ops;
     initial begin
         #100; pll_locked=1;
         load(0,16'h3412); // host already waiting during the calibration sweep
         if(!calibrated) $fatal(1,"early transfer");
         cycle(1,1,0,3,16'h1234);
+        prev_ops=ops;
+        cycle(1,1,0,3,16'h1234);
+        if(ops!=prev_ops) $fatal(1,"ROM hit fetched twice");
+        load(0,16'h5634);
+        cycle(1,1,0,3,16'h3456);
         for (i=0;i<4;i=i+1) begin
             rom_slot=i;
             rom_size=i%3;
@@ -141,6 +146,12 @@ module tb_memory #(parameter RETRY=0, FULL=0);
                     cycle(0,0,22'h3fa700,1,16'h0044);
                     cycle(0,1,22'h3fa700,3,16'h3344);
                     cycle(0,0,22'h00a700,3,16'h55aa);
+                    // Evict the line, then fetch the two byte writes from QPI.
+                    prev_ops=ops;
+                    cycle(0,1,22'h3fa700,3,16'h3344);
+                    if(ops!=prev_ops+1) $fatal(1,"expected RAM eviction");
+                    cycle(0,0,22'h00a700,2,16'h7700);
+                    cycle(0,1,22'h00a700,3,16'h77aa);
                     if(av_q!==16'h3344) $fatal(1,"AV mirror");
                 end
             end
