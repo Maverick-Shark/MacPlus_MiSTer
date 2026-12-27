@@ -1,0 +1,20 @@
+name: ch96
+
+on:
+  schedule:
+    - cron: '8 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [ch96]
+    paths-ignore: ['releases/**', '**.md', 'docs/**']
+
+permissions:
+  contents: write
+
+jobs:
+  ch96:
+    uses: teiram/Template_MiSTer_ch96/.github/workflows/ch96-core.yml@master
+    with:
+      revision: MacPlus_ch96
+      core: MacPlus
+      branch: ch96
